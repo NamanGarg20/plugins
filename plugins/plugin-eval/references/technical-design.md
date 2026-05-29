@@ -229,7 +229,7 @@ This keeps the default local-first while giving teams a way to calibrate the est
 The next layer is a guided benchmark harness designed to be approachable for first-time skill authors:
 
 - `plugin-eval init-benchmark <path>` writes a starter benchmark config with editable plain-language scenarios
-- `plugin-eval benchmark <path> --dry-run` previews the exact Requests API payload shape before any network call
+- `plugin-eval init-benchmark <path>` writes the editable benchmark config before any live Codex run
 - `plugin-eval benchmark <path>` runs the scenarios, captures `usage`, and writes a local JSONL usage log
 - the resulting usage log can be fed directly back into `plugin-eval analyze --observed-usage ...`
 

@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Local-first Codex plugin and CLI for evaluating Codex skills and plugins with a chat-first start flow for new authors.",
   "bin": {
+    "agi-trace-tool": "./scripts/agi-trace-tool.js",
     "plugin-eval": "./scripts/plugin-eval.js"
   },
   "scripts": {
@@ -15,7 +16,8 @@
     "compare": "node ./scripts/plugin-eval.js compare",
     "explain-budget": "node ./scripts/plugin-eval.js explain-budget",
     "init-benchmark": "node ./scripts/plugin-eval.js init-benchmark",
-    "benchmark": "node ./scripts/plugin-eval.js benchmark"
+    "benchmark": "node ./scripts/plugin-eval.js benchmark",
+    "trace-tool": "node ./scripts/agi-trace-tool.js"
   },
   "engines": {
     "node": ">=20.0.0"

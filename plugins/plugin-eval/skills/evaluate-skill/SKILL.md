@@ -46,7 +46,7 @@ plugin-eval analyze <skill-path> --format markdown
 plugin-eval explain-budget <skill-path> --format markdown
 plugin-eval measurement-plan <skill-path> --format markdown
 plugin-eval init-benchmark <skill-path>
-plugin-eval benchmark <skill-path> --dry-run
+plugin-eval benchmark <skill-path>
 ```
 
 ## Reference

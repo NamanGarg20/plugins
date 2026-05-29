@@ -10,6 +10,7 @@ It helps engineers evaluate a local skill or plugin, understand why it scored th
 ## What This Plugin Contains
 
 - `scripts/plugin-eval.js`: the CLI entrypoint exposed as `plugin-eval`
+- `scripts/agi-trace-tool.js`: a wrapper for the internal agi-backend `trace_tool.py`
 - `.codex-plugin/plugin.json`: the Codex plugin manifest
 - `skills/`: the plugin's chat-facing skills
 
@@ -56,6 +57,37 @@ plugin-eval analyze ./skills/plugin-eval --format markdown
 ```
 
 If you prefer not to create a global link, keep using `node ./scripts/plugin-eval.js ...` directly.
+
+## Internal AGI Backend Trace Workflows
+
+This plugin also exposes an internal trace-eval workflow for `agi-backend` PR #128.
+
+Use the wrapper when you are not already in `agi-backend/server`:
+
+```bash
+node ./scripts/agi-trace-tool.js doctor --model-key agi-1-apex
+node ./scripts/agi-trace-tool.js inspect 'https://evals.agi.tech/traces/trace_abc?folder=...' --format markdown --html
+node ./scripts/agi-trace-tool.js ls --user user@example.com --limit 20
+node ./scripts/agi-trace-tool.js download trace_abc --with-media
+node ./scripts/agi-trace-tool.js scenario new downloads-confirmation
+node ./scripts/agi-trace-tool.js replay-llm --scenario downloads-confirmation --model-key agi-1-apex --name baseline
+node ./scripts/agi-trace-tool.js analyze baseline --scenario downloads-confirmation --by tool
+```
+
+The wrapper accepts either `trace_<id>` or a full `https://evals.agi.tech/traces/trace_<id>?folder=...` link for inspection and tagging commands. Prefer `inspect` for agent use because it emits artifact paths and a step/action summary:
+
+```bash
+agi-trace-tool inspect <trace-id-or-evals-url> --format json --with-media --html
+agi-trace-tool inspect <trace-id-or-evals-url> --format markdown --html
+```
+
+Credential sources:
+
+- `GCP_KEY_BASE64`: base64 service-account JSON for read-only GCS access
+- `PLUGIN_EVAL_GCS_KEY_B64`: plugin-specific alias mapped to `GCP_KEY_BASE64`
+- `gcloud auth login`: supported by the wrapper's default `auto` mode through `gcloud auth print-access-token`
+
+Use `--load-env` only for user-run local workflows where loading backend `server/.env` is intentional. Codex should prefer already-exported environment variables and must not print secret values.
 
 ## CLI Usage
 

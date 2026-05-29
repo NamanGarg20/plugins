@@ -20,6 +20,7 @@ const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const fixturesRoot = path.join(repoRoot, "fixtures");
 const cliPath = path.join(repoRoot, "scripts", "plugin-eval.js");
+const traceCliPath = path.join(repoRoot, "scripts", "agi-trace-tool.js");
 const nodeBin = process.execPath;
 
 async function makeTempDir(prefix) {
@@ -154,6 +155,83 @@ exit 1
   );
   await fs.chmod(executablePath, 0o755);
   return executablePath;
+}
+
+async function createFakeTraceToolServer(rootPath) {
+  const serverDir = path.join(rootPath, "server");
+  await fs.mkdir(path.join(serverDir, "scripts"), { recursive: true });
+  await fs.writeFile(
+    path.join(serverDir, "scripts", "trace_tool.py"),
+    `import json
+import pathlib
+import sys
+
+TRACE = {
+    "id": "trace_f2a2e61a98604910",
+    "metadata": {
+        "session_id": "b3c4b749-c901-4af9-89f0-dd3755a99d04",
+        "model": "Qwen/Qwen3.6-27B-FP8",
+        "task_prompt": "Call me an Uber to the Golden Gate Bridge.",
+        "user_id": "demo@theagi.company",
+    },
+    "timestamp": "00002322432222625091",
+    "observations": [
+        {
+            "name": "chat.completions.create",
+            "duration_ms": 957,
+            "output": {"choices": [{"message": {"content": "start_app({\\\\\\"package\\\\\\": \\\\\\"com.ubercab\\\\\\"})"}}]},
+        },
+        {
+            "name": "step_1",
+            "metadata": {"agent": "qwen", "output": "start_app({\\\\\\"package\\\\\\": \\\\\\"com.ubercab\\\\\\"})"},
+        },
+        {
+            "name": "step_2",
+            "metadata": {"agent": "qwen", "output": "needs_confirmation({\\\\\\"content\\\\\\": \\\\\\"Book an UberX?\\\\\\"})"},
+        },
+    ],
+}
+
+def value_after(flag, default=None):
+    if flag in sys.argv:
+        idx = sys.argv.index(flag)
+        if idx + 1 < len(sys.argv):
+            return sys.argv[idx + 1]
+    return default
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+trace_id = sys.argv[2] if len(sys.argv) > 2 else "trace_f2a2e61a98604910"
+
+if cmd == "download":
+    out = pathlib.Path(value_after("--out", f"tests/trace_workspace/{trace_id}"))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "trace.json").write_text(json.dumps(TRACE, indent=2))
+    (out / "source.txt").write_text("gs://bucket/blob.json\\n")
+    print(f"trace -> {out / 'trace.json'}")
+    if "--with-media" in sys.argv:
+        media = out / "media"
+        media.mkdir(exist_ok=True)
+        (media / "000_screen.jpg").write_bytes(b"fakejpg")
+        print(f"media -> {media}")
+    sys.exit(0)
+
+if cmd == "html":
+    out = pathlib.Path(value_after("--out", f"tests/trace_workspace/{trace_id}/trace.html"))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("<!doctype html><title>trace</title>")
+    print(f"html -> {out}")
+    sys.exit(0)
+
+if cmd == "view":
+    print("trace_id: trace_f2a2e61a98604910")
+    sys.exit(0)
+
+print(f"unsupported command: {cmd}", file=sys.stderr)
+sys.exit(2)
+`,
+    "utf8",
+  );
+  return serverDir;
 }
 
 test("analyze minimal skill and render markdown/html", async () => {
@@ -819,23 +897,198 @@ test("CLI start command renders chat-first workflow suggestions", async () => {
   assert.match(stdout, /Recommended Next Step/);
 });
 
+test("agi-trace-tool wrapper resolves backend command without leaking credentials", async () => {
+  const tempDir = await makeTempDir("plugin-eval-agi-trace");
+  const serverDir = path.join(tempDir, "server");
+  await fs.mkdir(path.join(serverDir, "scripts"), { recursive: true });
+  await fs.writeFile(path.join(serverDir, "scripts", "trace_tool.py"), "print('trace tool')\n", "utf8");
+
+  const { stdout } = await execFileAsync(
+    nodeBin,
+    [
+      traceCliPath,
+      "--repo",
+      tempDir,
+      "--print-command",
+      "doctor",
+      "--model-key",
+      "agi-1-apex",
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        GCP_KEY_BASE64: "",
+        PLUGIN_EVAL_GCS_KEY_B64: "secret-base64",
+      },
+    },
+  );
+  const payload = JSON.parse(stdout);
+
+  assert.equal(payload.serverDir, serverDir);
+  assert.deepEqual(payload.command.slice(0, 4), ["uv", "run", "python", "scripts/trace_tool.py"]);
+  assert.deepEqual(payload.command.slice(4), ["doctor", "--model-key", "agi-1-apex"]);
+  assert.equal(payload.authSource, "PLUGIN_EVAL_GCS_KEY_B64->GCP_KEY_BASE64");
+  assert.doesNotMatch(stdout, /secret-base64/);
+});
+
+test("agi-trace-tool wrapper supports explicit gcloud auth mode", async () => {
+  const tempDir = await makeTempDir("plugin-eval-agi-trace-gcloud");
+  const serverDir = path.join(tempDir, "server");
+  await fs.mkdir(path.join(serverDir, "scripts"), { recursive: true });
+  await fs.writeFile(path.join(serverDir, "scripts", "trace_tool.py"), "print('trace tool')\n", "utf8");
+
+  const { stdout } = await execFileAsync(
+    nodeBin,
+    [traceCliPath, "--server", serverDir, "--auth", "gcloud", "--print-command", "ls", "--limit", "2"],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        GCP_KEY_BASE64: "",
+        PLUGIN_EVAL_GCS_KEY_B64: "",
+      },
+    },
+  );
+  const payload = JSON.parse(stdout);
+
+  assert.equal(payload.serverDir, serverDir);
+  assert.deepEqual(payload.command.slice(4), ["ls", "--limit", "2"]);
+  assert.equal(payload.authSource, "gcloud");
+});
+
+test("agi-trace-tool wrapper normalizes evals trace URLs", async () => {
+  const tempDir = await makeTempDir("plugin-eval-agi-trace-url");
+  const serverDir = path.join(tempDir, "server");
+  await fs.mkdir(path.join(serverDir, "scripts"), { recursive: true });
+  await fs.writeFile(path.join(serverDir, "scripts", "trace_tool.py"), "print('trace tool')\n", "utf8");
+
+  const url = "https://evals.agi.tech/traces/trace_f2a2e61a98604910?folder=00002322432222625353_b3c4b749-c901-4af9-89f0-dd3755a99d04";
+  const { stdout } = await execFileAsync(
+    nodeBin,
+    [traceCliPath, "--server", serverDir, "--print-command", "view", url, "--limit", "5"],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        GCP_KEY_BASE64: "",
+        PLUGIN_EVAL_GCS_KEY_B64: "secret-base64",
+      },
+    },
+  );
+  const payload = JSON.parse(stdout);
+
+  assert.deepEqual(payload.command.slice(4), ["view", "trace_f2a2e61a98604910", "--limit", "5"]);
+  assert.doesNotMatch(stdout, /00002322432222625353/);
+});
+
+test("agi-trace-tool inspect emits structured summary and artifact paths", async () => {
+  const tempDir = await makeTempDir("plugin-eval-agi-trace-inspect");
+  const serverDir = await createFakeTraceToolServer(tempDir);
+  const url = "https://evals.agi.tech/traces/trace_f2a2e61a98604910?folder=00002322432222625353_b3c4b749-c901-4af9-89f0-dd3755a99d04";
+
+  const { stdout } = await execFileAsync(
+    nodeBin,
+    [
+      traceCliPath,
+      "--server",
+      serverDir,
+      "--auth",
+      "existing",
+      "inspect",
+      url,
+      "--format",
+      "json",
+      "--with-media",
+      "--html",
+      "--limit",
+      "5",
+    ],
+    {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        GCP_KEY_BASE64: "",
+        PLUGIN_EVAL_GCS_KEY_B64: "",
+      },
+    },
+  );
+  const payload = JSON.parse(stdout);
+
+  assert.equal(payload.kind, "agi-trace-inspection");
+  assert.equal(payload.trace.trace_id, "trace_f2a2e61a98604910");
+  assert.equal(payload.trace.session_id, "b3c4b749-c901-4af9-89f0-dd3755a99d04");
+  assert.equal(payload.trace.task_prompt, "Call me an Uber to the Golden Gate Bridge.");
+  assert.equal(payload.trace.n_observations, 3);
+  assert.equal(payload.steps.length, 2);
+  assert.equal(payload.steps[0].name, "step_1");
+  assert.match(payload.steps[1].action, /needs_confirmation/);
+  assert.match(payload.artifacts.trace_json, /trace\.json$/);
+  assert.match(payload.artifacts.media_dir, /media$/);
+  assert.match(payload.artifacts.html, /trace\.html$/);
+  assert.ok(JSON.parse(await fs.readFile(payload.artifacts.trace_json, "utf8")));
+  assert.ok(await fs.stat(payload.artifacts.html));
+});
+
+test("agi-trace-tool inspect can render markdown for chat handoff", async () => {
+  const tempDir = await makeTempDir("plugin-eval-agi-trace-inspect-md");
+  const serverDir = await createFakeTraceToolServer(tempDir);
+
+  const { stdout } = await execFileAsync(
+    nodeBin,
+    [
+      traceCliPath,
+      "--server",
+      serverDir,
+      "--auth",
+      "existing",
+      "inspect",
+      "trace_f2a2e61a98604910",
+      "--format",
+      "markdown",
+      "--html",
+      "--no-media",
+    ],
+    {
+      cwd: repoRoot,
+    },
+  );
+
+  assert.match(stdout, /# AGI Trace Inspection/);
+  assert.match(stdout, /trace_f2a2e61a98604910/);
+  assert.match(stdout, /Call me an Uber to the Golden Gate Bridge\./);
+  assert.match(stdout, /needs_confirmation/);
+  assert.match(stdout, /trace\.json/);
+  assert.match(stdout, /trace\.html/);
+});
+
 test("shipped plugin surfaces advertise beginner chat prompts", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(repoRoot, ".codex-plugin", "plugin.json"), "utf8"));
   const umbrellaSkill = await fs.readFile(path.join(repoRoot, "skills", "plugin-eval", "SKILL.md"), "utf8");
+  const traceSkill = await fs.readFile(path.join(repoRoot, "skills", "agi-trace-tools", "SKILL.md"), "utf8");
   const readme = await fs.readFile(path.join(repoRoot, "README.md"), "utf8");
 
-  assert.match(manifest.interface.longDescription, /plugin-eval start/i);
+  assert.match(manifest.interface.longDescription, /trace_tool workbench/i);
   assert.deepEqual(manifest.interface.defaultPrompt, [
     "Give me an analysis of the game studio plugin.",
-    "Evaluate this plugin.",
-    "Why did this score that way?",
+    "Show recent agi-backend traces for a user.",
+    "Build a trace eval scenario and replay it.",
   ]);
   assert.match(umbrellaSkill, /plugin-eval start <path> --request/);
   assert.match(umbrellaSkill, /analysis of the game dev skill/i);
   assert.match(umbrellaSkill, /plugin-eval measurement-plan/);
   assert.match(umbrellaSkill, /What should I fix first\?/);
+  assert.match(traceSkill, /agi-trace-tool doctor --model-key agi-1-apex/);
+  assert.match(traceSkill, /PLUGIN_EVAL_GCS_KEY_B64/);
+  assert.match(traceSkill, /gcloud auth print-access-token/);
+  assert.match(traceSkill, /evals\.agi\.tech\/traces\/trace_/);
+  assert.match(traceSkill, /agi-trace-tool inspect/);
   assert.match(readme, /Start From Chat/);
   assert.match(readme, /plugin-eval start <path> --request/);
+  assert.match(readme, /Internal AGI Backend Trace Workflows/);
+  assert.match(readme, /agi-trace-tool\.js doctor/);
+  assert.match(readme, /agi-trace-tool inspect/);
+  assert.match(readme, /evals\.agi\.tech\/traces\/trace_/);
   assert.match(readme, /analysis of the game dev skill/i);
   assert.match(readme, /Why did this score that way\?/);
 });

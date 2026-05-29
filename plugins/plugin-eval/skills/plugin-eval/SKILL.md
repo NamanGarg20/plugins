@@ -35,7 +35,7 @@ plugin-eval start <path> --request "<user request>" --format markdown
    - run the report
    - initialize `.plugin-eval/benchmark.json`
    - surface the setup questions that will refine the starter scenarios
-   - preview the dry-run command the user can execute next
+   - preview the benchmark config review step before any live Codex run
 
 ## Chat Requests To Recognize
 
@@ -58,7 +58,6 @@ plugin-eval analyze <path> --format markdown
 plugin-eval explain-budget <path> --format markdown
 plugin-eval measurement-plan <path> --format markdown
 plugin-eval init-benchmark <path>
-plugin-eval benchmark <path> --dry-run
 plugin-eval benchmark <path>
 ```
 

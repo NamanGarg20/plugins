@@ -35,7 +35,7 @@ plugin-eval start <plugin-root> --request "What should I run next?" --format mar
 plugin-eval compare before.json after.json
 plugin-eval report result.json --format html --output ./plugin-eval-report.html
 plugin-eval init-benchmark <plugin-root>
-plugin-eval benchmark <plugin-root> --dry-run
+plugin-eval benchmark <plugin-root>
 ```
 
 ## Reference
